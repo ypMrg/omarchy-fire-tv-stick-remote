@@ -3,6 +3,7 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BarWidget {
@@ -13,6 +14,9 @@ BarWidget {
   readonly property bool opened: popupOpen
   property bool online: false
   property bool sessionReady: false
+  property bool volumePaired: false
+  property alias pairPin: pinInput.text
+  property string pairMessage: ""
   property bool reconnecting: false
   property bool scanning: false
   property string statusText: "READY"
@@ -33,10 +37,10 @@ BarWidget {
   readonly property string remotePath: decodeURIComponent(
     String(Qt.resolvedUrl("fire-tv-remote")).replace(/^file:\/\//, "")
   )
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.58)
-  readonly property color accent: bar ? bar.urgent : Color.accent
-  readonly property color offlineColor: bar ? bar.urgent : Color.urgent
+  readonly property color accent: bar ? bar.urgent : Commons.Color.accent
+  readonly property color offlineColor: bar ? bar.urgent : Commons.Color.urgent
   readonly property color onlineColor: Qt.hsla(
     0.35,
     offlineColor.hslSaturation,
@@ -87,6 +91,7 @@ BarWidget {
   function close() {
     popupOpen = false
     viewMode = "remote"
+    pairPin = ""
     actionQueue = []
   }
 
@@ -230,6 +235,34 @@ BarWidget {
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
   }
 
+  function startPairing() {
+    pairPin = ""
+    processError = ""
+    pairMessage = "A 4-digit PIN will appear on the Fire TV."
+    statusText = "PAIRING"
+    viewMode = "pair"
+    sendRequest({ "op": "pair-start" })
+    Qt.callLater(function() { pinInput.forceActiveFocus() })
+  }
+
+  function verifyPairing() {
+    var pin = String(pairPin || "").trim()
+    if (pin.length !== 4) {
+      processError = "Enter the 4-digit PIN shown on the Fire TV."
+      return
+    }
+    pairMessage = "Verifying PIN..."
+    processError = ""
+    statusText = "PAIRING"
+    sendRequest({ "op": "pair-verify", "pin": pin })
+  }
+
+  function cancelPairing() {
+    pairPin = ""
+    processError = ""
+    backToRemote()
+  }
+
   function activateSelectedDevice() {
     if (selectedDeviceIndex < 0 || selectedDeviceIndex >= devices.length) return
     var device = devices[selectedDeviceIndex]
@@ -273,6 +306,7 @@ BarWidget {
       sessionReady = true
       reconnecting = false
       online = true
+      volumePaired = Boolean(message.volumePaired)
       updateActiveDevice(message)
       statusText = powerStatusLabel(message.status)
       flushQueuedActions()
@@ -318,6 +352,31 @@ BarWidget {
       viewMode = "devices"
       Qt.callLater(function() { keyCatcher.forceActiveFocus() })
       return
+    }
+
+    if (message.event === "pair-started") {
+      pairMessage = "Enter the 4-digit PIN shown on the Fire TV."
+      pairPin = ""
+      processError = ""
+      viewMode = "pair"
+      statusText = "PAIRING"
+      Qt.callLater(function() { pinInput.forceActiveFocus() })
+      return
+    }
+
+    if (message.event === "pair-required") {
+      pairMessage = String(message.message || "Pair once to enable volume control.")
+      pairPin = ""
+      processError = ""
+      viewMode = "pair"
+      statusText = "PAIR REQUIRED"
+      sendRequest({ "op": "pair-start" })
+      Qt.callLater(function() { pinInput.forceActiveFocus() })
+      return
+    }
+
+    if (message.event === "paired") {
+      volumePaired = true
     }
 
     if (message.event === "switched" || message.event === "authorized" || message.event === "paired") {
@@ -369,6 +428,11 @@ BarWidget {
       else if (key === "b" || key === "q") cancelAuthorize()
       return
     }
+    if (viewMode === "pair") {
+      if (key === "r") startPairing()
+      else if (key === "b" || key === "q") cancelPairing()
+      return
+    }
     if (viewMode !== "remote") return
 
     if (key === "b") sendAction("back")
@@ -378,6 +442,7 @@ BarWidget {
     else if (key === "p") sendAction("play-pause")
     else if (key === "w") sendAction("wake")
     else if (key === "s") sendAction("sleep")
+    else if (key === "v") startPairing()
     else if (key === "+" || key === "=") sendAction("volume-up")
     else if (key === "-" || key === "_") sendAction("volume-down")
     else if (key === "1") sendAction("app-netflix")
@@ -521,19 +586,11 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: ""
-    iconComponent: barRemoteIcon
+    text: "󰻅"
     active: root.popupOpen
     useActiveColor: false
     tooltipText: "Fire TV Remote"
     onPressed: root.popupOpen = !root.popupOpen
-  }
-
-  Component {
-    id: barRemoteIcon
-    RemoteIcon {
-      anchors.fill: parent
-    }
   }
 
   KeyboardPanel {
@@ -555,7 +612,7 @@ BarWidget {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
-      blocked: hostInput.activeFocus || nameInput.activeFocus
+      blocked: hostInput.activeFocus || nameInput.activeFocus || pinInput.activeFocus
       clip: true
 
       onMoveRequested: function(dx, dy) {
@@ -572,10 +629,12 @@ BarWidget {
         if (root.viewMode === "devices") root.activateSelectedDevice()
         else if (root.viewMode === "remote") root.sendAction("select")
         else if (root.viewMode === "auth") root.retryAuthorize()
+        else if (root.viewMode === "pair") root.verifyPairing()
       }
       onCloseRequested: {
         if (root.viewMode === "remote") root.close()
         else if (root.viewMode === "auth") root.cancelAuthorize()
+        else if (root.viewMode === "pair") root.cancelPairing()
         else root.backToRemote()
       }
       onTextKey: function(text) { root.handleTextKey(text) }
@@ -803,20 +862,39 @@ BarWidget {
             }
           }
 
-          Button {
+          Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            width: remoteView.width
-            height: Style.space(34)
-            clip: true
-            text: "DEVICES"
-            iconText: "󰒋"
-            foreground: root.foreground
-            accent: root.accent
-            fontFamily: root.fontFamily
-            fontSize: root.textForBox(height)
-            iconSize: root.iconForBox(height)
-            bordered: true
-            onClicked: root.openDevices()
+            spacing: root.keyGap
+
+            Button {
+              width: root.equalKeyWidth(remoteView.width, 2)
+              height: Style.space(34)
+              clip: true
+              text: "DEVICES"
+              iconText: "󰒋"
+              foreground: root.foreground
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: root.textForBox(height)
+              iconSize: root.iconForBox(height)
+              bordered: true
+              onClicked: root.openDevices()
+            }
+
+            Button {
+              width: root.equalKeyWidth(remoteView.width, 2)
+              height: Style.space(34)
+              clip: true
+              text: root.volumePaired ? "VOL PAIRED" : "PAIR VOL"
+              iconText: root.volumePaired ? "󰌆" : "󰕿"
+              foreground: root.foreground
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: root.textForBox(height)
+              iconSize: root.iconForBox(height)
+              bordered: true
+              onClicked: root.startPairing()
+            }
           }
 
           Text {
@@ -824,7 +902,7 @@ BarWidget {
             width: parent.width
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
-            text: "[↑↓←→] MOVE  [↵] OK  [B/G/M]  [P] PLAY  [-/+] VOL  [1-4] APPS  [D] DEV  [ESC]"
+            text: "[↑↓←→] MOVE  [↵] OK  [B/G/M]  [P] PLAY  [-/+] VOL  [V] PAIR  [1-4] APPS  [D] DEV  [ESC]"
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: root.clampFont(Style.font.caption, Style.space(8), Style.space(12))
@@ -1085,6 +1163,111 @@ BarWidget {
           Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: "[ENTER/R] RETRY   [ESC] CANCEL"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: root.clampFont(Style.font.caption, Style.space(8), Style.space(12))
+          }
+        }
+
+        Column {
+          id: pairView
+          visible: root.viewMode === "pair"
+          width: parent.width
+          spacing: Style.space(8)
+
+          Text {
+            width: parent.width
+            text: "Pair volume for\n" + root.activeDeviceName
+            textFormat: Text.PlainText
+            color: root.foreground
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            font.family: root.fontFamily
+            font.pixelSize: root.clampFont(Style.font.body, Style.space(10), Style.space(16))
+          }
+
+          Text {
+            width: parent.width
+            text: root.pairMessage || "Enter the 4-digit PIN shown on the Fire TV."
+            textFormat: Text.PlainText
+            color: root.dim
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            font.family: root.fontFamily
+            font.pixelSize: root.clampFont(Style.font.caption, Style.space(8), Style.space(12))
+          }
+
+          TextField {
+            id: pinInput
+            width: parent.width
+            maximumLength: 4
+            placeholderText: "0000"
+            validator: RegularExpressionValidator {
+              regularExpression: /^[0-9]{0,4}$/
+            }
+            foreground: root.foreground
+            accent: root.accent
+            onAccepted: root.verifyPairing()
+            Keys.onPressed: function(event) {
+              if (event.key === Qt.Key_R) {
+                root.startPairing()
+                event.accepted = true
+              }
+            }
+            Keys.onEscapePressed: function(event) {
+              root.cancelPairing()
+              event.accepted = true
+            }
+          }
+
+          Text {
+            visible: root.processError !== ""
+            width: parent.width
+            text: root.processError
+            textFormat: Text.PlainText
+            color: root.accent
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+            font.family: root.fontFamily
+            font.pixelSize: root.clampFont(Style.font.caption, Style.space(8), Style.space(12))
+          }
+
+          Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: root.keyGap
+
+            Button {
+              width: root.equalKeyWidth(pairView.width, 2)
+              height: Style.space(34)
+              clip: true
+              text: "CANCEL"
+              foreground: root.foreground
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: root.textForBox(height)
+              bordered: true
+              onClicked: root.cancelPairing()
+            }
+
+            Button {
+              width: root.equalKeyWidth(pairView.width, 2)
+              height: Style.space(34)
+              clip: true
+              text: "VERIFY"
+              iconText: "󰌆"
+              foreground: root.foreground
+              accent: root.accent
+              fontFamily: root.fontFamily
+              fontSize: root.textForBox(height)
+              iconSize: root.iconForBox(height)
+              bordered: true
+              onClicked: root.verifyPairing()
+            }
+          }
+
+          Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "[ENTER] VERIFY   [R] NEW PIN   [ESC] CANCEL"
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: root.clampFont(Style.font.caption, Style.space(8), Style.space(12))
