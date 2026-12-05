@@ -158,7 +158,13 @@ assert "readonly property string statusHeadline" in widget
 assert "readonly property string statusDetail" in widget
 assert "component RemoteIcon" in widget
 assert 'Qt.resolvedUrl("assets/remote.svg")' in widget
-assert "iconComponent:" in widget
+assert 'text: "\U000f0ec5"' in widget
+assert "iconComponent:" not in widget
+assert "import qs.Commons as Commons" in widget
+assert "Commons.Color.foreground" in widget
+assert "Commons.Color.accent" in widget
+assert "Commons.Color.urgent" in widget
+assert "property alias pairPin: pinInput.text" in widget
 assert "id: deviceButton" in widget
 assert "+ String(modelData.name).toUpperCase()" in widget
 assert 'tooltipText: "Fire TV Remote"' in widget

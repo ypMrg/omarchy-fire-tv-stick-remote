@@ -3,6 +3,7 @@ import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 BarWidget {
@@ -14,7 +15,7 @@ BarWidget {
   property bool online: false
   property bool sessionReady: false
   property bool volumePaired: false
-  property string pairPin: ""
+  property alias pairPin: pinInput.text
   property string pairMessage: ""
   property bool reconnecting: false
   property bool scanning: false
@@ -36,10 +37,10 @@ BarWidget {
   readonly property string remotePath: decodeURIComponent(
     String(Qt.resolvedUrl("fire-tv-remote")).replace(/^file:\/\//, "")
   )
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.58)
-  readonly property color accent: bar ? bar.urgent : Color.accent
-  readonly property color offlineColor: bar ? bar.urgent : Color.urgent
+  readonly property color accent: bar ? bar.urgent : Commons.Color.accent
+  readonly property color offlineColor: bar ? bar.urgent : Commons.Color.urgent
   readonly property color onlineColor: Qt.hsla(
     0.35,
     offlineColor.hslSaturation,
@@ -585,19 +586,11 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: ""
-    iconComponent: barRemoteIcon
+    text: "󰻅"
     active: root.popupOpen
     useActiveColor: false
     tooltipText: "Fire TV Remote"
     onPressed: root.popupOpen = !root.popupOpen
-  }
-
-  Component {
-    id: barRemoteIcon
-    RemoteIcon {
-      anchors.fill: parent
-    }
   }
 
   KeyboardPanel {
