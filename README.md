@@ -55,8 +55,15 @@ Pair once before using **VOL− / VOL+**:
 
 The per-device token is kept in
 `~/.local/share/io.github.ypmrg.fire-tv-remote/lightning-tokens.json` with
-mode `0600`. If the TV does not react, make sure HDMI-CEC is enabled on it:
-the stick sends the CEC volume command, but the TV decides whether to apply it.
+mode `0600`.
+
+The API answers `OK` as soon as the stick has sent the HDMI-CEC volume command;
+it cannot tell whether the TV applied it. Many older TVs — notably LG sets
+without webOS — ignore CEC volume from external devices even though CEC power
+control works. On those sets the Fire TV remote changes volume with its own
+infrared emitter pointed straight at the TV, and no software on the computer or
+the stick can reproduce that. Use the TV's own remote for volume, or a TV that
+supports CEC volume control.
 
 ## Controls
 
