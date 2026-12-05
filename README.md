@@ -41,6 +41,23 @@ and a bounded scan of port `5555` are used as fallbacks.
 If discovery finds nothing, enter the IPv4 address shown under
 **Settings → My Fire TV → About → Network**. Port `5555` is used by default.
 
+## Volume pairing
+
+Fire OS ignores ADB `input keyevent 24/25` for volume: on a Fire TV Stick the
+volume keys are passed to the TV over HDMI-CEC. The plugin therefore uses the
+same local "Fire TV Remote" service as Amazon's phone app (HTTPS on port 8080)
+for the volume buttons.
+
+Pair once before using **VOL− / VOL+**:
+
+1. Press **Pair Vol** (or `V`) in the remote panel.
+2. Enter the 4-digit PIN displayed on the TV and press **Verify**.
+
+The per-device token is kept in
+`~/.local/share/io.github.ypmrg.fire-tv-remote/lightning-tokens.json` with
+mode `0600`. If the TV does not react, make sure HDMI-CEC is enabled on it:
+the stick sends the CEC volume command, but the TV decides whether to apply it.
+
 ## Controls
 
 | Key | Action |
@@ -51,7 +68,8 @@ If discovery finds nothing, enter the IPv4 address shown under
 | G | Home |
 | M | Menu |
 | P | Play / pause |
-| − / + | Volume |
+| − / + | Volume (requires pairing) |
+| V | Pair volume |
 | W / S | Wake / sleep |
 | 1 / 2 / 3 / 4 | Netflix / Prime Video / Disney+ / YouTube |
 | D | Devices |

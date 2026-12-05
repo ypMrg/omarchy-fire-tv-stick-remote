@@ -12,8 +12,11 @@ import os
 import re
 import shlex
 import socket
+import ssl
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +42,13 @@ KEYEVENTS = {
     "play-pause": 85,
     "previous": 88,
     "next": 87,
-    "volume-down": 25,
-    "volume-up": 24,
     "wake": 224,
     "sleep": 223,
+}
+
+VOLUME_ACTIONS = {
+    "volume-down": "volume_down",
+    "volume-up": "volume_up",
 }
 
 # Fire TV package names exposed by the UI (and CLI app-* actions).
@@ -59,9 +65,29 @@ AUTH_TIMEOUT_S = 30.0
 SHELL_TIMEOUT_S = 5.0
 AVAHI_OUTPUT_LIMIT_BYTES = 256 * 1024
 
+LIGHTNING_PORT = 8080
+DIAL_PORT = 8009
+LIGHTNING_API_KEY = "0987654321"
+LIGHTNING_FRIENDLY_NAME = "Omarchy Fire TV Remote"
+LIGHTNING_TIMEOUT_S = 6.0
+LIGHTNING_RESPONSE_LIMIT_BYTES = 8 * 1024
+
+
+class PairingRequired(RuntimeError):
+    """The Lightning API needs a client token before volume can be sent."""
+
 
 def emit(event: str, **values: Any) -> None:
     print(json.dumps({"event": event, **values}, separators=(",", ":")), flush=True)
+
+
+def action_from_command(raw_command: str) -> str:
+    if not raw_command.startswith("{"):
+        return raw_command
+    try:
+        return str(json.loads(raw_command).get("op", "request"))
+    except json.JSONDecodeError:
+        return "request"
 
 
 def normalize_host(host: str, default_port: int = DEFAULT_ADB_PORT) -> tuple[str, int]:
@@ -181,6 +207,7 @@ class RemoteSession:
             )
         )
         self.state_path = state_home / "fire-tv-remote" / "devices.json"
+        self.token_path = self.data_path / "lightning-tokens.json"
         self.state: dict[str, Any] = {"selected": "", "devices": {}}
 
     def load_state(self) -> None:
@@ -212,6 +239,196 @@ class RemoteSession:
         )
         temporary.chmod(0o600)
         os.replace(temporary, self.state_path)
+
+    def load_tokens(self) -> dict[str, str]:
+        try:
+            loaded = json.loads(self.token_path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            return {}
+        if not isinstance(loaded, dict):
+            return {}
+        return {
+            str(host): str(token).strip()
+            for host, token in loaded.items()
+            if isinstance(token, str) and token.strip()
+        }
+
+    def write_tokens(self, tokens: dict[str, str]) -> None:
+        self.data_path.mkdir(parents=True, exist_ok=True)
+        temporary = self.token_path.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(tokens, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        temporary.chmod(0o600)
+        os.replace(temporary, self.token_path)
+
+    def save_token(self, address: str, token: str) -> None:
+        tokens = self.load_tokens()
+        tokens[address] = token.strip()
+        self.write_tokens(tokens)
+
+    def clear_token(self, address: str) -> None:
+        tokens = self.load_tokens()
+        if tokens.pop(address, None) is None:
+            return
+        if tokens:
+            self.write_tokens(tokens)
+            return
+        try:
+            self.token_path.unlink()
+        except OSError:
+            pass
+
+    def wake_lightning(self, address: str) -> None:
+        request = urllib.request.Request(
+            f"http://{address}:{DIAL_PORT}/apps/FireTVRemote",
+            data=b"",
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=LIGHTNING_TIMEOUT_S
+            ) as response:
+                response.read(1024)
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return
+
+    def lightning_request(
+        self,
+        path: str,
+        *,
+        address: str,
+        token: str = "",
+        body: Any = None,
+        method: str = "POST",
+    ) -> dict[str, Any]:
+        headers = {
+            "x-api-key": LIGHTNING_API_KEY,
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "okhttp/4.10.0",
+        }
+        if token:
+            headers["x-client-token"] = token
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(
+            f"https://{address}:{LIGHTNING_PORT}{path}",
+            data=data,
+            headers=headers,
+            method=method,
+        )
+        try:
+            with urllib.request.urlopen(
+                request,
+                timeout=LIGHTNING_TIMEOUT_S,
+                context=ssl._create_unverified_context(),
+            ) as response:
+                raw = response.read(LIGHTNING_RESPONSE_LIMIT_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            detail = error.read(LIGHTNING_RESPONSE_LIMIT_BYTES).decode(
+                errors="replace"
+            ).strip()
+            if error.code in (401, 403):
+                raise PairingRequired(
+                    "Fire TV pairing expired; pair again to control volume"
+                ) from error
+            raise RuntimeError(
+                f"Fire TV API {path}: HTTP {error.code} {detail[:120]}"
+            ) from error
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            raise RuntimeError(f"Fire TV API unreachable at {address}: {error}") from error
+
+        if len(raw) > LIGHTNING_RESPONSE_LIMIT_BYTES:
+            raise RuntimeError(f"Fire TV API {path}: response too large")
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"Fire TV API {path}: invalid JSON response") from error
+        return parsed if isinstance(parsed, dict) else {}
+
+    async def lightning(
+        self,
+        path: str,
+        *,
+        address: str = "",
+        token: str = "",
+        body: Any = None,
+        method: str = "POST",
+        retry: bool = True,
+    ) -> dict[str, Any]:
+        target = address or self.address
+        try:
+            return await asyncio.to_thread(
+                self.lightning_request,
+                path,
+                address=target,
+                token=token,
+                body=body,
+                method=method,
+            )
+        except PairingRequired:
+            if token:
+                await asyncio.to_thread(self.clear_token, target)
+            raise
+        except RuntimeError:
+            if not retry:
+                raise
+            await asyncio.to_thread(self.wake_lightning, target)
+            await asyncio.sleep(1.5)
+            return await self.lightning(
+                path,
+                address=target,
+                token=token,
+                body=body,
+                method=method,
+                retry=False,
+            )
+
+    async def pair_start(self) -> None:
+        address = self.address
+        await self.lightning(
+            "/v1/FireTV/pin/display",
+            address=address,
+            body={"friendlyName": LIGHTNING_FRIENDLY_NAME},
+        )
+        emit("pair-started", **self.active_device())
+
+    async def pair_verify(self, pin: str) -> None:
+        value = str(pin).strip()
+        if not re.fullmatch(r"\d{4}", value):
+            raise RuntimeError("Enter the 4-digit PIN shown on the Fire TV")
+
+        address = self.address
+        response = await self.lightning(
+            "/v1/FireTV/pin/verify",
+            address=address,
+            body={"pin": value},
+        )
+        token = str(response.get("description", "")).strip()
+        if not token or token.lower() == "ok":
+            raise RuntimeError("Incorrect PIN; check the Fire TV screen and retry")
+
+        await self.lightning(
+            "/v1/FireTV/status",
+            address=address,
+            token=token,
+            method="GET",
+        )
+        await asyncio.to_thread(self.save_token, address, token)
+        emit("paired", **self.active_device())
+
+    async def firetv_volume(self, action: str) -> None:
+        address = self.address
+        token = await asyncio.to_thread(self.load_tokens)
+        if not token.get(address):
+            raise PairingRequired("Pair once to enable volume control over HDMI-CEC")
+        await self.lightning(
+            f"/v1/FireTV?action={VOLUME_ACTIONS[action]}",
+            address=address,
+            token=token[address],
+        )
 
     def ensure_keys(self) -> PythonRSASigner:
         if self.signer is not None:
@@ -774,6 +991,12 @@ class RemoteSession:
         if operation == "auth-cancel":
             emit("auth-cancelled")
             return
+        if operation == "pair-start":
+            await self.pair_start()
+            return
+        if operation == "pair-verify":
+            await self.pair_verify(str(request.get("pin", "")))
+            return
         raise ValueError(f"unknown operation: {operation}")
 
     async def launch_app(self, app_id: str) -> str:
@@ -806,6 +1029,9 @@ class RemoteSession:
         raise RuntimeError(f"could not launch {app_id} ({detail})")
 
     async def dispatch_connected(self, action: str) -> str:
+        if action in VOLUME_ACTIONS:
+            await self.firetv_volume(action)
+            return ""
         if action in KEYEVENTS:
             await self.shell(f"input keyevent {KEYEVENTS[action]}")
             return ""
@@ -828,7 +1054,13 @@ class RemoteSession:
         try:
             await self.start()
             status = await self.power_status() if self.connected else ""
-            emit("ready", status=status, **self.active_device())
+            tokens = await asyncio.to_thread(self.load_tokens)
+            emit(
+                "ready",
+                status=status,
+                volumePaired=bool(tokens.get(self.address)),
+                **self.active_device(),
+            )
         except Exception as error:
             message = str(error)
             if "Allow USB debugging" in message:
@@ -854,10 +1086,10 @@ class RemoteSession:
                 break
 
             started = time.monotonic()
+            action = action_from_command(raw_command)
             try:
                 if raw_command.startswith("{"):
-                    request = json.loads(raw_command)
-                    await self.handle_request(request)
+                    await self.handle_request(json.loads(raw_command))
                     continue
 
                 result = await self.dispatch(raw_command)
@@ -867,13 +1099,14 @@ class RemoteSession:
                     result=result,
                     elapsedMs=round((time.monotonic() - started) * 1000, 1),
                 )
+            except PairingRequired as error:
+                emit(
+                    "pair-required",
+                    action=action,
+                    message=str(error),
+                    **self.active_device(),
+                )
             except Exception as error:
-                action = raw_command
-                if raw_command.startswith("{"):
-                    try:
-                        action = str(json.loads(raw_command).get("op", "request"))
-                    except json.JSONDecodeError:
-                        action = "request"
                 message = str(error)
                 if "Allow USB debugging" in message:
                     emit(

@@ -164,7 +164,53 @@ assert "+ String(modelData.name).toUpperCase()" in widget
 assert 'tooltipText: "Fire TV Remote"' in widget
 assert widget.count("textFormat: Text.PlainText") >= 6
 assert "󰑩" not in widget
-print("helpers + assets + app allowlist ok")
+
+# Volume is sent through the Lightning API, not ADB keyevents.
+volume_start = source.index("VOLUME_ACTIONS = {")
+volume_end = source.index("}", volume_start) + 1
+volume_ns = {}
+exec(source[volume_start:volume_end], volume_ns)
+assert volume_ns["VOLUME_ACTIONS"] == {
+    "volume-down": "volume_down",
+    "volume-up": "volume_up",
+}
+
+keyevents_start = source.index("KEYEVENTS = {")
+keyevents_end = source.index("\n}\n", keyevents_start) + 3
+keyevents_ns = {}
+exec(source[keyevents_start:keyevents_end], keyevents_ns)
+assert "volume-down" not in keyevents_ns["KEYEVENTS"]
+assert "volume-up" not in keyevents_ns["KEYEVENTS"]
+
+assert 'f"https://{address}:{LIGHTNING_PORT}{path}"' in source
+assert 'headers["x-client-token"] = token' in source
+assert "class PairingRequired(RuntimeError)" in source
+assert 'if operation == "pair-start"' in source
+assert 'if operation == "pair-verify"' in source
+assert '"pair-required"' in source
+assert '"/v1/FireTV/pin/display"' in source
+assert '"/v1/FireTV/pin/verify"' in source
+assert '"/v1/FireTV/status"' in source
+assert "lightning-tokens.json" in source
+
+action_start = source.index("def action_from_command(")
+action_end = source.index("\ndef normalize_host(", action_start)
+action_ns = {"json": json}
+exec(source[action_start:action_end], action_ns)
+action_from_command = action_ns["action_from_command"]
+assert action_from_command("volume-up") == "volume-up"
+assert action_from_command('{"op":"pair-verify","pin":"1234"}') == "pair-verify"
+assert action_from_command("{bad json") == "request"
+
+assert 'message.event === "pair-required"' in widget
+assert 'message.event === "pair-started"' in widget
+assert 'volumePaired = Boolean(message.volumePaired)' in widget
+assert 'id: pinInput' in widget
+assert '"op": "pair-start"' in widget
+assert '"op": "pair-verify"' in widget
+assert 'key === "v") startPairing()' in widget
+assert "Pair volume for" in widget
+print("helpers + assets + app allowlist + volume pairing ok")
 PY
 
 # Wrapper rejects unknown app ids
